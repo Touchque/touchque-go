@@ -45,6 +45,22 @@ type RequireOptions struct {
 	// Context is for your Touchque Actions only (event.context): roles,
 	// plan, amount… Never shown on the phone.
 	Context func(*http.Request) map[string]interface{}
+	// DeviceRisk: the page's Device risk identification. nil (default): the
+	// X-Touchque-Device header (@touchque/web sends it), forwarded as it came
+	// on a new attempt (the push and the silent check). The body is never
+	// read here, so your handler still can: to forward a form's
+	// touchque_request_id, read it yourself here (r.FormValue). A func that
+	// returns "" forwards nothing (unless DeviceRiskRequired).
+	DeviceRisk func(*http.Request) string
+	// DeviceRiskRequired: this route's pages always carry the Device risk
+	// tag, so a request without the identification is sent as ""
+	// (device_identification_missing, measured only). Default false.
+	DeviceRiskRequired bool
+	// PasskeyCapable: your page runs the passkey step (@touchque/web with the
+	// relay mounted, so passkeys.approveLogin works): when Touchque's risk
+	// check asks for a phishing-resistant approval and the user has a
+	// passkey, the step is the passkey instead of a push. Default false.
+	PasskeyCapable bool
 	// ErrorBody: your app's own error shape for the refusals Require sends
 	// (401, 403, 408, 423, 429, 500, 503), e.g.
 	//
@@ -107,7 +123,7 @@ func copyStep(s Step) Step {
 
 // setGuardHeaders sets the headers of a result that is not an approval:
 // Cache-Control: no-store, Retry-After when the step has RetryAfter (423,
-// 429), and on a refusal (status >= 400) X-Touchque-State and
+// 429, and a 503 risk_unavailable), and on a refusal (status >= 400) X-Touchque-State and
 // X-Touchque-Reason (when the step has a reason). @touchque/web builds the
 // step from them when the body has no "touchque" (an ErrorBody that is not
 // an object).
@@ -154,7 +170,7 @@ func guardRefusal(result GuardResult) GuardRefusal {
 
 // WriteGuardResult sends a RunGuard result that is not an approval, exactly
 // as Require does: the headers (Content-Type: application/json,
-// Cache-Control: no-store, Retry-After on 423 and 429, and on a refusal
+// Cache-Control: no-store, Retry-After on 423, 429 and a 503 risk_unavailable, and on a refusal
 // X-Touchque-State and X-Touchque-Reason), res.Status and the JSON body. Use
 // it only when res.Approved is nil (an approval writes nothing: run your
 // action instead).
@@ -370,6 +386,9 @@ func Require(client *Client, action string, next http.Handler, opts RequireOptio
 		if opts.Context != nil {
 			in.Context = opts.Context(r)
 		}
+		// Header only: reading the body would consume it before next.
+		in.DeviceRisk, in.DeviceRiskRequired = deviceRiskInput(r, opts.DeviceRisk, opts.DeviceRiskRequired, nil)
+		in.PasskeyCapable = opts.PasskeyCapable
 		// A nil client is the default one; 500 misconfigured while TQ_API_KEY / TQ_API_SECRET are not set.
 		result := runGuardContext(r.Context(), client, in, guardLogger)
 

@@ -2,7 +2,9 @@ package touchque
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 )
 
@@ -16,7 +18,15 @@ const (
 	// (silent sign-ins). Require and the relay read it only when their
 	// SilentSignIn option is on.
 	GuardBrowserHeader = "X-Touchque-Browser"
+	// GuardDeviceHeader carries the page's Device risk identification
+	// (@touchque/web sends it). Adapters that have the parsed body read its
+	// DeviceRiskField first.
+	GuardDeviceHeader = "X-Touchque-Device"
 )
+
+// DeviceRiskField is the form or JSON field the Device risk tag fills with the
+// page's identification.
+const DeviceRiskField = "touchque_request_id"
 
 // maxBrowserProof: a real proof is a few hundred characters; anything far
 // larger is not one and is neither checked nor passed on.
@@ -62,6 +72,23 @@ type GuardInput struct {
 	SilentSignInMaxAgeSeconds *int
 	// Context is for your Touchque Actions only (event.context). Never shown on the phone.
 	Context map[string]interface{}
+	// DeviceRisk is the page's Device risk identification, as it came: the
+	// tag's touchque_request_id field or the X-Touchque-Device header. A new
+	// attempt sends it as deviceRiskRequestId on the push and on the silent
+	// check; polls start nothing and send nothing. The push after a silent
+	// check that asked names the check's CorrelationID as its
+	// ParentCorrelationID.
+	DeviceRisk string
+	// DeviceRiskRequired: the page carries (or should carry) the Device risk
+	// tag, so an empty DeviceRisk is sent as "": the page should have carried
+	// an identification and did not (device_identification_missing, measured
+	// only). False: an empty DeviceRisk is left out (the page has no tag).
+	DeviceRiskRequired bool
+	// PasskeyCapable: your page can run the passkey step (StepPasskeyRequired,
+	// e.g. @touchque/web with the relay mounted). Sent as passkeyCapable: when
+	// Touchque's risk check asks for a phishing-resistant approval and the
+	// user has a passkey, the step is the passkey instead of a push.
+	PasskeyCapable bool
 	// BeforeStart is for a rate limit in front of the guard. It is called at
 	// most once, only for a first-time-QR token (an enroll step with its
 	// expiry), right before the guard starts anything instead of keeping the
@@ -168,6 +195,8 @@ func RunGuard(ctx context.Context, c *Client, in GuardInput) GuardResult {
 //	repeat with the token   -> 202 while waiting, then the protected action runs once
 //	refused                 -> 403 / 408 / 423 / 429 {"touchque": {"state": ..., ...}}
 //	not set up / API down   -> 500 misconfigured / 503 unavailable
+//	                           (with retryAfter and caseCode when the risk check gave no
+//	                           verdict and the workspace refuses then: risk_unavailable)
 //
 // While the first-time QR is up, polls answer {"touchque": {"state": "enroll",
 // "expiresAt": ...}} without "enroll": keep showing the QR you have. About
@@ -415,14 +444,20 @@ func runGuardContext(ctx context.Context, c *Client, in GuardInput, logger *slog
 	if len(in.BrowserProof) <= maxBrowserProof {
 		browserProof = in.BrowserProof
 	}
+	// The silent check's CorrelationID: the push that follows is the same sign-in.
+	parentCorrelationID := ""
 	if in.SilentSignIn && browserProof != "" {
-		if approval := silentApproval(ctx, c, in, browserProof); approval != nil {
+		approval, correlationID := silentApproval(ctx, c, in, browserProof)
+		if approval != nil {
 			return GuardResult{Status: 200, Approved: approval}
 		}
+		parentCorrelationID = correlationID
 	}
 	step, err := c.Start(in.Action, in.User, StartOptions{
 		Details: norm, ReferenceID: in.ReferenceID, IP: in.IP, UserAgent: in.UserAgent, NoEnroll: in.NoEnroll,
 		BrowserProof: browserProof, Context: in.Context,
+		DeviceRiskRequestID: in.DeviceRisk, DeviceRiskRequired: in.DeviceRiskRequired,
+		ParentCorrelationID: parentCorrelationID, PasskeyCapable: in.PasskeyCapable,
 	})
 	if err != nil {
 		return errorResult(logger, err)
@@ -433,20 +468,54 @@ func runGuardContext(ctx context.Context, c *Client, in GuardInput, logger *slog
 // silentApproval asks Touchque whether this known browser may sign in
 // without the phone. It fails closed: only an answer of exactly
 // prompt: false approves; any error (network, 4xx, 5xx, a server without
-// silent sign-ins) returns nil, which means "ask as usual".
-func silentApproval(ctx context.Context, c *Client, in GuardInput, browserProof string) *Approval {
+// silent sign-ins) returns nil, which means "ask as usual". When it asks, it
+// returns the check's CorrelationID, for the push that follows.
+func silentApproval(ctx context.Context, c *Client, in GuardInput, browserProof string) (*Approval, string) {
 	res, err := c.Risk.Check(ctx, RiskCheckOptions{
 		ExternalUsername: in.User, Type: in.Action, ClientIP: in.IP, UserAgent: in.UserAgent,
 		BrowserProof: browserProof, MaxAgeSeconds: in.SilentSignInMaxAgeSeconds, Context: in.Context,
+		DeviceRiskRequestID: in.DeviceRisk, DeviceRiskRequired: in.DeviceRiskRequired,
 	})
-	if err != nil || res == nil || res.Prompt {
-		return nil
+	if err != nil || res == nil {
+		return nil, ""
+	}
+	if res.Prompt {
+		return nil, res.CorrelationID
 	}
 	return &Approval{
 		RequestID: "silent", User: in.User, Action: in.Action,
 		Assurance: &Assurance{PhishingResistant: false, Method: "silent"}, ConfirmedVia: "SILENT",
 		Reasons: res.Reasons,
+	}, ""
+}
+
+// deviceRiskInput is the page's Device risk identification an adapter
+// forwards (GuardInput.DeviceRisk and DeviceRiskRequired):
+//   - own (the adapter's DeviceRisk option) set: what it returns;
+//   - otherwise the first non-empty of field (the parsed body's
+//     touchque_request_id, when the adapter has one) and the
+//     X-Touchque-Device header; one that came empty is sent as "".
+//
+// required (the route's pages always carry the tag): an identification that
+// is absent is sent as "" (device_identification_missing, measured only).
+func deviceRiskInput(r *http.Request, own func(*http.Request) string, required bool, field interface{}) (string, bool) {
+	if own != nil {
+		return own(r), required
 	}
+	present := false
+	if v, ok := field.(string); ok {
+		if v != "" {
+			return v, true
+		}
+		present = true
+	}
+	if values := r.Header.Values(GuardDeviceHeader); len(values) > 0 {
+		if values[0] != "" {
+			return values[0], true
+		}
+		present = true
+	}
+	return "", present || required
 }
 
 // withSilentSignIn adds what an adapter passes for silent sign-ins: the
@@ -509,6 +578,19 @@ func errorResult(logger *slog.Logger, err error) GuardResult {
 	if _, ok := err.(*ConfigError); ok {
 		sdkLog(logger, slog.LevelError, "[Touchque] misconfigured", "error", errorText(err))
 		return misconfiguredResult()
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && errors.Is(apiErr, ErrRiskUnavailable) {
+		// The risk check gave no verdict and the workspace refuses then: nothing reached
+		// the phone. Same answer as an outage, plus when to try again and the case code.
+		wait := apiErr.RetryAfter
+		if wait <= 0 {
+			wait = 30
+		}
+		return GuardResult{Status: 503, Body: &GuardBody{
+			Touchque: Step{State: StepBlocked, Reason: "unavailable", RetryAfter: wait, CaseCode: apiErr.CaseCode},
+			Error:    &GuardError{Code: "unavailable", Message: "Two-factor approval is temporarily unavailable."},
+		}}
 	}
 	sdkLog(logger, slog.LevelError, "[Touchque] approval failed", "error", errorText(err))
 	return GuardResult{Status: 503, Body: &GuardBody{

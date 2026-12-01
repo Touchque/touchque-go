@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const sdkVersion = "6.0.0"
+const sdkVersion = "6.1.0"
 
 type httpClient struct {
 	config *Config
@@ -247,6 +247,10 @@ func apiErrorFrom(resp *http.Response, result map[string]interface{}) *APIError 
 		if n, err := strconv.Atoi(h); err == nil {
 			apiErr.RetryAfter = n
 		}
+	}
+	// risk_unavailable is retryable: 30 seconds when the API names no wait.
+	if apiErr.riskUnavailable() && apiErr.RetryAfter <= 0 {
+		apiErr.RetryAfter = 30
 	}
 	return apiErr
 }

@@ -137,8 +137,59 @@ func (w *WebAuthnResource) PrimaryOptions(externalUsername string) (*WebAuthnPri
 }
 
 // PrimaryVerify is step 2 of a passwordless-primary login.
+// PrimaryVerifyWithOptions also sends the end user and the page's evidence.
 func (w *WebAuthnResource) PrimaryVerify(attemptID string, response map[string]interface{}) (*WebAuthnPrimaryVerifyResponse, error) {
-	res, err := w.http.post("/webauthn/authenticate/primary/verify", map[string]interface{}{"attemptId": attemptID, "response": response})
+	return w.PrimaryVerifyWithOptions(WebAuthnPrimaryVerifyOptions{AttemptID: attemptID, Response: response})
+}
+
+// WebAuthnPrimaryVerifyOptions holds every POST
+// /webauthn/authenticate/primary/verify field.
+type WebAuthnPrimaryVerifyOptions struct {
+	// AttemptID is PrimaryOptions' AttemptID.
+	AttemptID string
+	// Response is the AuthenticationResponseJSON navigator.credentials.get() returned.
+	Response map[string]interface{}
+	// ClientIP is the end user's address: the risk engine and your country and access rules read it.
+	ClientIP string
+	// UserAgent is the end user's browser, for the risk engine.
+	UserAgent string
+
+	// What the page sent and what your system knows, as LoginRequestOptions
+	// takes them (DeviceRiskRequestID cut to 64 characters; DeviceRiskRequired
+	// sends an empty one as "").
+	DeviceRiskRequestID string
+	DeviceRiskRequired  bool
+	DeviceRisk          string
+	ClientSignals       string
+	SecurityChanges     *SecurityChanges
+	Context             map[string]interface{}
+}
+
+// PrimaryVerifyWithOptions is step 2 of a passwordless-primary login, with the
+// end user's ClientIP and UserAgent and what the page sent, as you would pass
+// them to Login.RequestWithOptions. On Success the RequestID is a CONFIRMED
+// LoginRequest. On !Success with RequiresStepUp, start the normal
+// Login.RequestWithOptions flow with the answer's CorrelationID as its
+// ParentCorrelationID. A 503 risk_unavailable is an *APIError that errors.Is
+// matches to ErrRiskUnavailable.
+//
+//	r, err := tq.WebAuthn.PrimaryVerifyWithOptions(touchque.WebAuthnPrimaryVerifyOptions{AttemptID: id, Response: resp, ClientIP: ip, UserAgent: ua})
+//	if err == nil && r.RequiresStepUp {
+//		tq.Login.RequestWithOptions(touchque.LoginRequestOptions{ExternalUsername: r.ExternalUsername, ParentCorrelationID: r.CorrelationID})
+//	}
+func (w *WebAuthnResource) PrimaryVerifyWithOptions(opts WebAuthnPrimaryVerifyOptions) (*WebAuthnPrimaryVerifyResponse, error) {
+	body := map[string]interface{}{"attemptId": opts.AttemptID, "response": opts.Response}
+	if opts.ClientIP != "" {
+		body["clientIp"] = opts.ClientIP
+	}
+	if opts.UserAgent != "" {
+		body["userAgent"] = opts.UserAgent
+	}
+	riskEvidence{
+		DeviceRiskRequestID: opts.DeviceRiskRequestID, DeviceRiskRequired: opts.DeviceRiskRequired, DeviceRisk: opts.DeviceRisk,
+		ClientSignals: opts.ClientSignals, SecurityChanges: opts.SecurityChanges, Context: opts.Context,
+	}.addTo(body)
+	res, err := w.http.post("/webauthn/authenticate/primary/verify", body)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +209,10 @@ func (w *WebAuthnResource) PrimaryVerify(attemptID string, response map[string]i
 	if s, ok := res["requestId"].(string); ok {
 		resp.RequestID = s
 	}
+	resp.RiskLevel, _ = res["riskLevel"].(string)
+	resp.CorrelationID, _ = res["correlationId"].(string)
+	resp.CaseCode, _ = res["caseCode"].(string)
+	resp.Reasons = parseRiskReasons(res["reasons"])
 	return resp, nil
 }
 

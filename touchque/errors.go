@@ -10,13 +10,16 @@ type APIError struct {
 	StatusCode int
 	Message    string
 	// Code is the machine-readable error code (e.g. "device_not_linked",
-	// "unknown_action"), when the API sent one.
+	// "unknown_action"), when the API sent one; see the ErrorCode constants.
 	Code string
-	// Reason: offline sign only — why a code was not approved.
+	// Reason: offline sign — why a code was not approved. With Code
+	// passkey_required or blocked: what lies behind it ("action": one of your
+	// Touchque Actions, "risk"…).
 	Reason string
 	// AttemptsLeft: offline sign only — wrong codes left before the challenge locks.
 	AttemptsLeft int
-	// RetryAfter: seconds to wait before retrying (429 / 423).
+	// RetryAfter: seconds to wait before retrying (429 / 423, and 503
+	// risk_unavailable, 30 when the API names none).
 	RetryAfter int
 	// CaseCode is the "Why?" case code of a refusal (K7P-2QX): show it to the
 	// user ("Tell your support team: K7P-2QX"); your team opens the decision by
@@ -53,8 +56,56 @@ var featureErrors = map[string]error{
 	"feature_off":         ErrFeatureOff,
 }
 
-// Is lets errors.Is match the feature sentinels.
+// Refusal codes a risk-aware integration branches on: APIError.Code, and the
+// Reason of an offline code that was not approved (OfflineVerifyResult). Others
+// exist: treat a code you do not know as a refusal. New codes are added in
+// minor versions.
+const (
+	// ErrorCodeRiskUnavailable (503): Touchque's risk check could not answer
+	// and your workspace's setting for that (riskCheckUnavailable) refuses this
+	// sign-in. Retryable: see ErrRiskUnavailable.
+	ErrorCodeRiskUnavailable = "risk_unavailable"
+	// ErrorCodePhoneNotAttested (403): your workspace accepts only a phone that
+	// proved it runs the genuine app (attestation) here.
+	ErrorCodePhoneNotAttested = "phone_not_attested"
+	// ErrorCodePasskeyRequired (403): only a passkey may approve this; Reason
+	// "action" (one of your Touchque Actions) or "risk" (the risk check).
+	ErrorCodePasskeyRequired = "passkey_required"
+	// ErrorCodeBlocked (403): refused; Reason says by what: "action" (one of
+	// your Touchque Actions), "risk", "geo_policy", "access_policy",
+	// "provisional"…
+	ErrorCodeBlocked = "blocked"
+	// ErrorCodeRequestedByNotAllowed (400): requestedBy is for Touchque's own
+	// platform only; this SDK never sends it.
+	ErrorCodeRequestedByNotAllowed = "requested_by_not_allowed"
+)
+
+// ErrRiskUnavailable matches (errors.Is) the 503 risk_unavailable *APIError:
+// Touchque's risk check could not answer and your workspace's "When the risk
+// check cannot answer" setting (refuse, or refuse for critical actions)
+// refuses this sign-in. Nothing was sent to the phone. The same call can
+// succeed later (APIError.Retryable): try again after its RetryAfter seconds,
+// and show its CaseCode if it keeps happening.
+var ErrRiskUnavailable = errors.New("touchque: the risk check could not answer and the workspace refuses this sign-in")
+
+// riskUnavailable reports the 503 risk_unavailable refusal, by its code or its error.
+func (e *APIError) riskUnavailable() bool {
+	errCode, _ := e.Data["error"].(string)
+	return e.Code == ErrorCodeRiskUnavailable || errCode == ErrorCodeRiskUnavailable
+}
+
+// Retryable reports whether the same call can succeed when tried again later:
+// true for the 503 risk_unavailable refusal (wait RetryAfter seconds), false
+// for every other API error.
+func (e *APIError) Retryable() bool {
+	return e.riskUnavailable()
+}
+
+// Is lets errors.Is match the feature sentinels and ErrRiskUnavailable.
 func (e *APIError) Is(target error) bool {
+	if target == ErrRiskUnavailable {
+		return e.riskUnavailable()
+	}
 	code, _ := e.Data["error"].(string)
 	sentinel, ok := featureErrors[code]
 	if !ok {

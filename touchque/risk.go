@@ -1,6 +1,9 @@
 package touchque
 
-import "context"
+import (
+	"context"
+	"regexp"
+)
 
 // RiskResource is silent sign-ins: ask Touchque's risk engine whether a
 // sign-in needs the phone at all, and manage the browsers it knows for a user.
@@ -41,8 +44,14 @@ type RiskCheckOptions struct {
 	// through untouched. A device signal is never silent.
 	DeviceRisk string
 	// DeviceRiskRequestID: the Touchque Device Risk identification's requestId
-	// (from the Device Risk SDK's tag or identify call); optional, preferred over DeviceRisk.
+	// (from the Device Risk SDK's tag: its touchque_request_id form field or the
+	// X-Touchque-Device header, or its identify call), as it came, for this
+	// account only; optional, preferred over DeviceRisk; cut to 64 characters.
 	DeviceRiskRequestID string
+	// DeviceRiskRequired: the page runs the Device risk tag, so an empty
+	// DeviceRiskRequestID is sent as "": the page should have carried an
+	// identification and did not. Leave it false on pages without the tag.
+	DeviceRiskRequired bool
 	// MaxAgeSeconds is your own limit on how long ago the last phone approval
 	// in this browser may be, in seconds; 0 = always ask. nil leaves it to
 	// Touchque, which never goes beyond its own limit (7 days).
@@ -85,7 +94,15 @@ type RiskCheckResult struct {
 	SilentMode string `json:"silentMode"`
 	// CaseCode is the "Why?" case code of this check (K7P-2QX), to show the user.
 	CaseCode string `json:"caseCode,omitempty"`
+	// CorrelationID is this check's id. When it asks (Prompt), pass it as
+	// ParentCorrelationID on the login request that follows for the same user
+	// (within 10 minutes): Touchque then reads both as one sign-in. Empty from
+	// older servers.
+	CorrelationID string `json:"correlationId,omitempty"`
 }
+
+// correlationIDShape is a correlation id Touchque accepts back as parentCorrelationId.
+var correlationIDShape = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
 
 // RiskBrowsersOptions selects whose browsers Browsers lists.
 type RiskBrowsersOptions struct {
@@ -131,7 +148,9 @@ type ForgetBrowsersResponse struct {
 // false ONLY when the answer says exactly prompt: false (a JSON boolean).
 // Reason entries without a string code are dropped (a malformed reasons
 // field is []), an unknown or missing assurance is "normal", and a silent
-// mode other than "shadow" is "enforce".
+// mode other than "shadow" is "enforce". CorrelationID is kept only in the
+// shape Touchque takes back (8-128 characters of A-Z, a-z, 0-9, ".", "_", ":",
+// "-").
 func parseRiskCheck(raw interface{}) *RiskCheckResult {
 	body, _ := raw.(map[string]interface{})
 	res := &RiskCheckResult{Prompt: true, Reasons: []RiskReason{}, Assurance: "normal", SilentMode: "enforce"}
@@ -163,18 +182,24 @@ func parseRiskCheck(raw interface{}) *RiskCheckResult {
 	if cc, ok := body["caseCode"].(string); ok {
 		res.CaseCode = cc
 	}
+	// The check's id: the push that follows names it as its ParentCorrelationID.
+	if id, ok := body["correlationId"].(string); ok && correlationIDShape.MatchString(id) {
+		res.CorrelationID = id
+	}
 	return res
 }
 
 // Check asks whether this sign-in needs the phone. It sends nothing to the
 // phone. Skip the push only when Prompt is false; on any error, ask as usual.
+// The push that follows is the same sign-in: pass the check's CorrelationID as
+// its ParentCorrelationID.
 //
 //	proof := r.Header.Get(touchque.GuardBrowserHeader)
 //	risk, err := tq.Risk.Check(r.Context(), touchque.RiskCheckOptions{ExternalUsername: user, ClientIP: ip, BrowserProof: proof})
 //	if err == nil && !risk.Prompt {
 //	    return openSession(user) // known browser, nothing new
 //	}
-//	step, err := tq.Start("LOGIN", user, touchque.StartOptions{IP: ip, BrowserProof: proof})
+//	sent, err := tq.Login.RequestWithOptions(touchque.LoginRequestOptions{ExternalUsername: user, ClientIP: ip, BrowserProof: proof, ParentCorrelationID: risk.CorrelationID})
 func (rr *RiskResource) Check(ctx context.Context, opts RiskCheckOptions) (*RiskCheckResult, error) {
 	if opts.ExternalUsername == "" {
 		return nil, &ConfigError{Message: "touchque: Risk.Check() needs the user (ExternalUsername)"}
@@ -192,20 +217,12 @@ func (rr *RiskResource) Check(ctx context.Context, opts RiskCheckOptions) (*Risk
 	if opts.BrowserProof != "" {
 		body["browserProof"] = opts.BrowserProof
 	}
-	if opts.ClientSignals != "" {
-		body["clientSignals"] = opts.ClientSignals
-	}
-	if opts.DeviceRisk != "" {
-		body["deviceRisk"] = opts.DeviceRisk
-	}
-	if opts.DeviceRiskRequestID != "" {
-		body["deviceRiskRequestId"] = opts.DeviceRiskRequestID
-	}
+	riskEvidence{
+		DeviceRiskRequestID: opts.DeviceRiskRequestID, DeviceRiskRequired: opts.DeviceRiskRequired, DeviceRisk: opts.DeviceRisk,
+		ClientSignals: opts.ClientSignals, Context: opts.Context,
+	}.addTo(body)
 	if opts.MaxAgeSeconds != nil {
 		body["maxAgeSeconds"] = *opts.MaxAgeSeconds
-	}
-	if len(opts.Context) > 0 {
-		body["context"] = opts.Context
 	}
 	res, err := rr.http.postCtx(ctx, "/risk/check", body)
 	if err != nil {

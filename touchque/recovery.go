@@ -66,6 +66,16 @@ type StartRecoveryOptions struct {
 	// NoticeDetails is what the old phone shows (approve to move now, reject
 	// to stop) instead of the default English lines.
 	NoticeDetails []LoginDetail
+
+	// What the reset page sent and what your system knows, as
+	// LoginRequestOptions takes them (DeviceRiskRequestID cut to 64
+	// characters; DeviceRiskRequired sends an empty one as "").
+	DeviceRiskRequestID string
+	DeviceRiskRequired  bool
+	DeviceRisk          string
+	ClientSignals       string
+	SecurityChanges     *SecurityChanges
+	Context             map[string]interface{}
 }
 
 // RecoveryVoucherState is one voucher of a running recovery.
@@ -118,6 +128,11 @@ type Recovery struct {
 	// BindCode and BindURI are set by Start only (shown once): show BindURI as a QR.
 	BindCode string `json:"bindCode,omitempty"`
 	BindURI  string `json:"bindUri,omitempty"`
+	// CaseCode ("Why?", K7P-2QX) and RiskLevel (how risky the risk engine
+	// found the start, see RiskLevelLow) are set by Start only; empty from
+	// older servers. Reasons says why the bar was raised.
+	CaseCode  string `json:"caseCode,omitempty"`
+	RiskLevel string `json:"riskLevel,omitempty"`
 }
 
 // Open reports whether the recovery still waits for the new phone, the
@@ -167,7 +182,11 @@ func (rr *RecoveryResource) SetVouchers(ctx context.Context, externalUsername st
 
 // Start starts moving the user to a new phone. Call it only after the first
 // factor. An *APIError with Code not_enough_vouchers, recovery_in_progress,
-// blocked, frozen or rate_limited says why not.
+// blocked (Reason "risk" or "action"), frozen or rate_limited says why not,
+// and one that errors.Is matches to ErrRiskUnavailable (503 risk_unavailable)
+// that the risk check could not answer and your workspace refuses then. Pass
+// what the reset page sent (DeviceRiskRequestID, ClientSignals …) as you would
+// to Login.RequestWithOptions; the answer has CaseCode and RiskLevel.
 func (rr *RecoveryResource) Start(ctx context.Context, opts StartRecoveryOptions) (*Recovery, error) {
 	if opts.ExternalUsername == "" {
 		return nil, &ConfigError{Message: "touchque: Recovery.Start() needs the user (ExternalUsername)"}
@@ -197,6 +216,10 @@ func (rr *RecoveryResource) Start(ctx context.Context, opts StartRecoveryOptions
 	if len(opts.NoticeDetails) > 0 {
 		body["noticeDetails"] = opts.NoticeDetails
 	}
+	riskEvidence{
+		DeviceRiskRequestID: opts.DeviceRiskRequestID, DeviceRiskRequired: opts.DeviceRiskRequired, DeviceRisk: opts.DeviceRisk,
+		ClientSignals: opts.ClientSignals, SecurityChanges: opts.SecurityChanges, Context: opts.Context,
+	}.addTo(body)
 	res, err := rr.http.postCtx(ctx, "/recovery/start", body)
 	if err != nil {
 		return nil, err

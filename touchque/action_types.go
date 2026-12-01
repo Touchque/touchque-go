@@ -25,6 +25,21 @@ var SecondThoughtQuestions = []string{
 	"sim_in_hand",
 }
 
+// ActionTypeCategories are the categories an action type can have
+// (ActionType.Category, DefineOptions.Category). Touchque groups its
+// statistics by them. The API matches them case-insensitively and stores
+// them lower-case.
+var ActionTypeCategories = []string{
+	"sign_in",
+	"payment",
+	"transfer",
+	"account",
+	"security",
+	"data_access",
+	"admin",
+	"other",
+}
+
 // SecondThought: short yes/no questions the phone asks before Approve, for
 // actions people get talked into. A risky answer never refuses: the approval
 // comes back provisional, the user's critical actions wait, and the phone
@@ -47,6 +62,8 @@ type ActionType struct {
 	Active   bool `json:"active"`
 	// SecondThought is nil when the type asks no questions.
 	SecondThought *SecondThought `json:"secondThought,omitempty"`
+	// Category is one of ActionTypeCategories, or "" when the type has none.
+	Category string `json:"category,omitempty"`
 }
 
 // DefineOptions holds the optional fields for Define.
@@ -59,10 +76,15 @@ type DefineOptions struct {
 	// SecondThought: nil keeps what the Dashboard has; one without questions
 	// turns them off.
 	SecondThought *SecondThought
+	// Category: one of ActionTypeCategories. nil keeps what the Dashboard
+	// has; a pointer to "" clears it (sent as null). Any other value is
+	// refused with a 400 *APIError (Code "invalid_request", Data["field"]
+	// "category").
+	Category *string
 }
 
 // Define creates the action type, or updates its name, description, critical
-// flag and Second Thought questions. Safe to call on every start-up: it never re-enables a type an admin
+// flag, Second Thought questions and category. Safe to call on every start-up: it never re-enables a type an admin
 // disabled.
 func (a *ActionTypesResource) Define(actionType string, opts DefineOptions) (*ActionType, error) {
 	name := opts.Name
@@ -86,6 +108,13 @@ func (a *ActionTypesResource) Define(actionType string, opts DefineOptions) (*Ac
 			st["locale"] = opts.SecondThought.Locale
 		}
 		body["secondThought"] = st
+	}
+	if opts.Category != nil {
+		if *opts.Category == "" {
+			body["category"] = nil
+		} else {
+			body["category"] = *opts.Category
+		}
 	}
 	res, err := a.http.post("/action-types", body)
 	if err != nil {
@@ -132,6 +161,9 @@ func parseActionType(res map[string]interface{}) *ActionType {
 		if decodeInto(v, st) == nil && len(st.Questions) > 0 {
 			a.SecondThought = st
 		}
+	}
+	if v, ok := res["category"].(string); ok {
+		a.Category = v
 	}
 	return a
 }

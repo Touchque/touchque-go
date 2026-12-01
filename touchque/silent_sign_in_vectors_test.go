@@ -20,6 +20,8 @@ func TestSilentSignInVectors_RiskCheck(t *testing.T) {
 					Prompt      bool     `json:"prompt"`
 					ReasonCodes []string `json:"reasonCodes"`
 					Assurance   string   `json:"assurance"`
+					// nil: no correlationId in the result (absent, or not of the accepted shape).
+					CorrelationID *string `json:"correlationId"`
 				} `json:"expected"`
 			} `json:"cases"`
 		} `json:"riskCheck"`
@@ -43,6 +45,13 @@ func TestSilentSignInVectors_RiskCheck(t *testing.T) {
 			}
 			if res.Assurance != c.Expected.Assurance {
 				t.Fatalf("assurance: got %q, want %q", res.Assurance, c.Expected.Assurance)
+			}
+			wantID := ""
+			if c.Expected.CorrelationID != nil {
+				wantID = *c.Expected.CorrelationID
+			}
+			if res.CorrelationID != wantID {
+				t.Fatalf("correlationId: got %q, want %q", res.CorrelationID, wantID)
 			}
 		})
 	}

@@ -140,6 +140,50 @@ func (f *fakeAPI) lastCheck() map[string]interface{} {
 	return out
 }
 
+// lastBody is the body of the last call to path, as the fake received it (nil when there was none).
+func (f *fakeAPI) lastBody(path string) map[string]interface{} {
+	f.t.Helper()
+	var body map[string]interface{}
+	for _, c := range f.calls() {
+		if c["path"] == path {
+			body, _ = c["body"].(map[string]interface{})
+		}
+	}
+	return body
+}
+
+// requests are the requests so far, as the fake took them: id, user, status,
+// riskLevel, deviceRiskRequestId, parentCorrelationId, passkeyCapable…
+func (f *fakeAPI) requests() []map[string]interface{} {
+	f.t.Helper()
+	resp, err := http.Get(f.baseURL + "/__test/requests")
+	if err != nil {
+		f.t.Fatalf("requests: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out []map[string]interface{}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// lastRequest is the last request the fake took.
+func (f *fakeAPI) lastRequest() map[string]interface{} {
+	f.t.Helper()
+	all := f.requests()
+	if len(all) == 0 {
+		f.t.Fatal("the fake took no request")
+	}
+	return all[len(all)-1]
+}
+
+// passkey registers a passkey of user for passkey sign-in and returns its credential id.
+func (f *fakeAPI) passkey(user string) string {
+	f.t.Helper()
+	id, _ := f.call("/__test/passkey", map[string]interface{}{"user": user})["credentialId"].(string)
+	return id
+}
+
 func (f *fakeAPI) client(t *testing.T) *Client {
 	t.Helper()
 	return NewClient(&Config{APIKey: "tq_test_key", APISecret: "test_secret", BaseURL: f.baseURL, TimeoutMs: 5000})

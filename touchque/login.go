@@ -64,8 +64,27 @@ type LoginRequestOptions struct {
 	// admin marked "step up always" asks at once.
 	DeviceRisk string
 	// DeviceRiskRequestID: the Touchque Device Risk identification's requestId
-	// (from the Device Risk SDK's tag or identify call); optional, preferred over DeviceRisk.
+	// (from the Device Risk SDK's tag: its touchque_request_id form field or the
+	// X-Touchque-Device header, or its identify call), as it came, for this
+	// account only; optional, preferred over DeviceRisk; cut to 64 characters.
 	DeviceRiskRequestID string
+	// DeviceRiskRequired: the page runs the Device risk tag, so an empty
+	// DeviceRiskRequestID is sent as "": the page should have carried an
+	// identification and did not (device_identification_missing, measured
+	// only). Leave it false on pages without the tag: an empty
+	// DeviceRiskRequestID is then left out.
+	DeviceRiskRequired bool
+	// ParentCorrelationID: the sign-in this request belongs to, the
+	// CorrelationID of the Risk.Check (or of the passkey sign-in step-up) that
+	// came before it for the same user, within 10 minutes. Touchque's risk
+	// engine then reads them as one sign-in; any other value is ignored.
+	ParentCorrelationID string
+	// PasskeyCapable: your page can run a passkey ceremony for this request
+	// (@touchque/web passkeys.approveLogin). When Touchque's risk check asks
+	// for a phishing-resistant approval and the user has a passkey, the
+	// request then waits for the passkey (RequiresPasskey) instead of a push.
+	// Sent only when true.
+	PasskeyCapable bool
 	// Details: transaction context for the approval screen. At most 8
 	// entries, labels <= 40 and values <= 120 characters; the API rejects
 	// (never truncates) anything outside those limits. Build it from
@@ -145,7 +164,16 @@ func (l *LoginResource) Request(externalUsername string, loginType string, refer
 }
 
 // RequestWithOptions sends a 2FA login/approval request with every option,
-// including Details.
+// including Details. The answer has CaseCode, Reasons and RiskLevel. A 503
+// risk_unavailable (the risk check could not answer and your workspace refuses
+// then) is an *APIError that errors.Is matches to ErrRiskUnavailable:
+// retryable after its RetryAfter seconds.
+//
+//	risk, _ := tq.Risk.Check(ctx, touchque.RiskCheckOptions{ExternalUsername: user, DeviceRiskRequestID: device, DeviceRiskRequired: true})
+//	sent, err := tq.Login.RequestWithOptions(touchque.LoginRequestOptions{
+//		ExternalUsername: user, ClientIP: ip, DeviceRiskRequestID: device, DeviceRiskRequired: true,
+//		ParentCorrelationID: risk.CorrelationID, // the push and the check are one sign-in
+//	})
 func (l *LoginResource) RequestWithOptions(opts LoginRequestOptions) (*LoginRequestResponse, error) {
 	loginType := opts.Type
 	if loginType == "" {
@@ -188,20 +216,15 @@ func (l *LoginResource) RequestWithOptions(opts LoginRequestOptions) (*LoginRequ
 	if opts.BrowserProof != "" {
 		payload["browserProof"] = opts.BrowserProof
 	}
-	if opts.ClientSignals != "" {
-		payload["clientSignals"] = opts.ClientSignals
+	riskEvidence{
+		DeviceRiskRequestID: opts.DeviceRiskRequestID, DeviceRiskRequired: opts.DeviceRiskRequired, DeviceRisk: opts.DeviceRisk,
+		ClientSignals: opts.ClientSignals, SecurityChanges: opts.SecurityChanges, Context: opts.Context,
+	}.addTo(payload)
+	if opts.ParentCorrelationID != "" {
+		payload["parentCorrelationId"] = opts.ParentCorrelationID
 	}
-	if opts.DeviceRisk != "" {
-		payload["deviceRisk"] = opts.DeviceRisk
-	}
-	if opts.DeviceRiskRequestID != "" {
-		payload["deviceRiskRequestId"] = opts.DeviceRiskRequestID
-	}
-	if len(opts.Context) > 0 {
-		payload["context"] = opts.Context
-	}
-	if changes := securityChangesBody(opts.SecurityChanges); len(changes) > 0 {
-		payload["securityChanges"] = changes
+	if opts.PasskeyCapable {
+		payload["passkeyCapable"] = true
 	}
 	if opts.Destination != nil {
 		payload["destination"] = opts.Destination
@@ -242,6 +265,7 @@ func (l *LoginResource) RequestWithOptions(opts LoginRequestOptions) (*LoginRequ
 	if cc, ok := res["caseCode"].(string); ok {
 		resp.CaseCode = cc
 	}
+	resp.RiskLevel, _ = res["riskLevel"].(string)
 	if d, ok := res["destination"].(map[string]interface{}); ok {
 		check := &DestinationCheck{}
 		if decodeInto(d, check) == nil {
@@ -311,7 +335,8 @@ func parseDetails(res map[string]interface{}) []LoginDetail {
 	return out
 }
 
-// Status checks the current status of a login request.
+// Status checks the current status of a login request. The answer repeats the
+// request's RiskLevel (empty from older servers).
 func (l *LoginResource) Status(requestID string) (*LoginStatusResponse, error) {
 	return l.statusCtx(context.Background(), requestID)
 }
@@ -349,6 +374,7 @@ func (l *LoginResource) statusCtx(ctx context.Context, requestID string) (*Login
 	if v, ok := res["expiresAt"].(string); ok {
 		resp.ExpiresAt = v
 	}
+	resp.RiskLevel, _ = res["riskLevel"].(string)
 	resp.Assurance = parseAssurance(res)
 	resp.ShieldFields = parseShieldFields(res)
 	if r, ok := res["reply"].(map[string]interface{}); ok {

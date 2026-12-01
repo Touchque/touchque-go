@@ -117,6 +117,18 @@ type StartOptions struct {
 	BrowserProof string
 	// Context is for your Touchque Actions only (event.context). Never shown on the phone.
 	Context map[string]interface{}
+	// DeviceRiskRequestID: the page's Device risk identification, as it came
+	// (touchque_request_id or X-Touchque-Device), cut to 64 characters.
+	// DeviceRiskRequired sends an empty one as "": the page should have
+	// carried one and did not.
+	DeviceRiskRequestID string
+	DeviceRiskRequired  bool
+	// ParentCorrelationID: the silent check (or passkey step-up) this push
+	// follows: its CorrelationID.
+	ParentCorrelationID string
+	// PasskeyCapable: your page can run the passkey step (StepPasskeyRequired)
+	// for this request.
+	PasskeyCapable bool
 }
 
 // normalizeDetails matches the API's own normalization: nil in, nil out.
@@ -148,7 +160,10 @@ func detailsDigest(details []LoginDetail) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Start starts an approval for action — never waits.
+// Start starts an approval for action — never waits. When the risk check gave
+// no verdict and the workspace refuses then, it returns the 503 *APIError that
+// matches ErrRiskUnavailable (Retryable, RetryAfter, CaseCode); the guards
+// answer it as 503 unavailable with retryAfter.
 func (c *Client) Start(action, user string, opts StartOptions) (*Step, error) {
 	if user == "" {
 		return nil, &ConfigError{Message: "touchque: Start() needs the user id"}
@@ -157,7 +172,9 @@ func (c *Client) Start(action, user string, opts StartOptions) (*Step, error) {
 	res, err := c.Login.RequestWithOptions(LoginRequestOptions{
 		ExternalUsername: user, Type: action, ReferenceID: opts.ReferenceID,
 		ClientIP: opts.IP, UserAgent: opts.UserAgent, Details: norm, BrowserProof: opts.BrowserProof,
-		Context: opts.Context,
+		Context:             opts.Context,
+		DeviceRiskRequestID: opts.DeviceRiskRequestID, DeviceRiskRequired: opts.DeviceRiskRequired,
+		ParentCorrelationID: opts.ParentCorrelationID, PasskeyCapable: opts.PasskeyCapable,
 	})
 	if err == nil {
 		var canary *Canary

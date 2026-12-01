@@ -259,6 +259,11 @@ func canonicalize(rawBody []byte) (string, error) {
 // string handed back is valid UTF-8 (the password of a Touchque Login
 // user-store request can be read and checked).
 //
+// A login result carries riskLevel: how risky Touchque's risk engine found the
+// request, in one word (see RiskLevelLow; absent from older servers). riskScore
+// next to it is a capped sum of the risk flags' weights, not a probability:
+// compare riskLevel instead.
+//
 // An optional toleranceSeconds overrides the 300s replay window (parity with
 // the Node/PHP/Python SDKs); pass 0 to disable the freshness check.
 func (w *WebhookResource) Verify(rawBody string, signature string, toleranceSeconds ...int) (map[string]interface{}, error) {

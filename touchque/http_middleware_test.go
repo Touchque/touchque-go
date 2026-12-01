@@ -665,3 +665,88 @@ func TestRequire_TheReadmeStubRunsTheRouteOnce(t *testing.T) {
 		used.Store(false)
 	}
 }
+
+func TestRequire_ForwardsTheDeviceHeaderNeverReadsTheBodyAndSaysPasskeyCapable(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	c := api.client(t)
+	run := func(opts RequireOptions, body string, header *string) {
+		opts.User = func(*http.Request) string { return "jane@acme.com" }
+		var seen string
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+		req := httptest.NewRequest(http.MethodPost, "/transfer", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if header != nil {
+			req.Header.Set(GuardDeviceHeader, *header)
+		}
+		rec := httptest.NewRecorder()
+		Require(c, "SEND_MONEY", next, opts).ServeHTTP(rec, req)
+		if rec.Code != 202 {
+			t.Fatalf("expected the push: %d %s", rec.Code, rec.Body.String())
+		}
+		// The body is still there for the handler.
+		raw, _ := io.ReadAll(req.Body)
+		seen = string(raw)
+		if opts.DeviceRisk == nil && seen != body {
+			t.Fatalf("Require must not consume the body, left %q", seen)
+		}
+	}
+	hdr, empty := "hdr-1", ""
+	run(RequireOptions{PasskeyCapable: true}, "touchque_request_id=form-1", &hdr)
+	run(RequireOptions{}, "touchque_request_id=form-1", nil)
+	run(RequireOptions{DeviceRisk: func(r *http.Request) string { return r.FormValue(DeviceRiskField) }}, "touchque_request_id=form-2", &hdr)
+	run(RequireOptions{DeviceRiskRequired: true}, "", nil)
+	run(RequireOptions{}, "", &empty)
+
+	var pushes []map[string]interface{}
+	for _, call := range api.calls() {
+		if call["path"] == "/login/request" {
+			body, _ := call["body"].(map[string]interface{})
+			pushes = append(pushes, body)
+		}
+	}
+	if len(pushes) != 5 {
+		t.Fatalf("expected 5 pushes, got %d", len(pushes))
+	}
+	if pushes[0]["deviceRiskRequestId"] != "hdr-1" || pushes[0]["passkeyCapable"] != true {
+		t.Fatalf("the header and passkeyCapable, got %v", pushes[0])
+	}
+	if _, ok := pushes[1]["deviceRiskRequestId"]; ok {
+		t.Fatalf("the body is never read by default, got %v", pushes[1])
+	}
+	if _, ok := pushes[1]["passkeyCapable"]; ok {
+		t.Fatalf("passkeyCapable is sent only when set, got %v", pushes[1])
+	}
+	if pushes[2]["deviceRiskRequestId"] != "form-2" {
+		t.Fatalf("your own source wins, got %v", pushes[2])
+	}
+	for i := 3; i < 5; i++ {
+		if v, ok := pushes[i]["deviceRiskRequestId"]; !ok || v != "" {
+			t.Fatalf("push %d: an absent identification with DeviceRiskRequired, or an empty header, is sent as '', got %v", i, pushes[i])
+		}
+	}
+}
+
+func TestRequire_RiskUnavailableIs503UnavailableWithRetryAfterAndCaseCode(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	api.opts(map[string]interface{}{"riskUnavailable": true})
+	c := api.client(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("the handler must not run") })
+	req := httptest.NewRequest(http.MethodPost, "/transfer", nil)
+	rec := httptest.NewRecorder()
+	Require(c, "SEND_MONEY", next, RequireOptions{User: func(*http.Request) string { return "jane@acme.com" }}).ServeHTTP(rec, req)
+	if rec.Code != 503 || rec.Header().Get("Retry-After") != "30" {
+		t.Fatalf("expected 503 with Retry-After 30, got %d %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	var body struct {
+		Touchque map[string]interface{} `json:"touchque"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]interface{}{"state": "blocked", "reason": "unavailable", "retryAfter": float64(30), "caseCode": "REF-USE"}
+	if !reflect.DeepEqual(body.Touchque, want) {
+		t.Fatalf("step: got %v, want %v", body.Touchque, want)
+	}
+}

@@ -924,3 +924,142 @@ func TestRelay_RefusalsCarryTheTouchqueStateHeaders(t *testing.T) {
 		t.Fatalf("refusal: %d %v", rec.Code, rec.Header())
 	}
 }
+
+// pushBodies are the bodies of the pushes the fake received, in order.
+func pushBodies(api *fakeAPI) []map[string]interface{} {
+	var out []map[string]interface{}
+	for _, c := range callsTo(api, "/login/request") {
+		body, _ := c["body"].(map[string]interface{})
+		out = append(out, body)
+	}
+	return out
+}
+
+func TestRelay_LoginForwardsTheDeviceRiskIdentificationTheBodyFirst(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	h := mountRelay(api.client(t), RelayOptions{LoginUser: func(*http.Request) string { return "jane@acme.com" }, RateLimit: &RateLimitOptions{Disabled: true}})
+
+	relayCall(t, h, "POST", "/login", map[string]interface{}{}, withHeader(GuardDeviceHeader, "hdr-1"))
+	relayCall(t, h, "POST", "/login", map[string]interface{}{"touchque_request_id": "body-1"}, withHeader(GuardDeviceHeader, "hdr-2"))
+	relayCall(t, h, "POST", "/login", map[string]interface{}{"touchque_request_id": ""}, withHeader(GuardDeviceHeader, "hdr-3"))
+	_, first := relayCall(t, h, "POST", "/login", map[string]interface{}{})
+	// A poll starts nothing and sends nothing.
+	rec, _ := relayCall(t, h, "POST", "/login", map[string]interface{}{"touchque_request_id": "body-2"}, withHeader(GuardTokenHeader, first["token"].(string)))
+	if rec.Code != 202 {
+		t.Fatalf("the poll: %d %s", rec.Code, rec.Body.String())
+	}
+
+	pushes := pushBodies(api)
+	if len(pushes) != 4 {
+		t.Fatalf("expected 4 pushes, got %d", len(pushes))
+	}
+	for i, want := range []interface{}{"hdr-1", "body-1", "hdr-3"} {
+		if pushes[i]["deviceRiskRequestId"] != want {
+			t.Fatalf("push %d: deviceRiskRequestId %v, want %v", i, pushes[i]["deviceRiskRequestId"], want)
+		}
+	}
+	if _, ok := pushes[3]["deviceRiskRequestId"]; ok {
+		t.Fatalf("a page without the tag sends nothing, got %v", pushes[3])
+	}
+	for i, p := range pushes {
+		if p["passkeyCapable"] != true {
+			t.Fatalf("push %d: the relay runs the passkey step, so passkeyCapable: true, got %v", i, p)
+		}
+	}
+	if n := len(callsTo(api, "/risk/check")); n != 0 {
+		t.Fatalf("no silent check without SilentSignIn, got %d", n)
+	}
+}
+
+func TestRelay_DeviceRiskRequiredOwnSourceAndTheCutTo64(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	mount := func(opts RelayOptions) http.Handler {
+		opts.LoginUser = func(*http.Request) string { return "jane@acme.com" }
+		opts.RateLimit = &RateLimitOptions{Disabled: true}
+		return mountRelay(api.client(t), opts)
+	}
+	relayCall(t, mount(RelayOptions{DeviceRiskRequired: true}), "POST", "/login", map[string]interface{}{})
+	relayCall(t, mount(RelayOptions{DeviceRisk: func(*http.Request) string { return "" }}), "POST", "/login",
+		map[string]interface{}{"touchque_request_id": "body-1"}, withHeader(GuardDeviceHeader, "hdr-1"))
+	relayCall(t, mount(RelayOptions{DeviceRisk: func(r *http.Request) string { return "own-" + r.Header.Get("X-Own") }}), "POST", "/login",
+		map[string]interface{}{"touchque_request_id": "body-1"}, withHeader("X-Own", "1"))
+	relayCall(t, mount(RelayOptions{}), "POST", "/login", map[string]interface{}{"touchque_request_id": strings.Repeat("a", 80)})
+	relayCall(t, mount(RelayOptions{}), "POST", "/login", map[string]interface{}{}, withHeader(GuardDeviceHeader, ""))
+
+	pushes := pushBodies(api)
+	if len(pushes) != 5 {
+		t.Fatalf("expected 5 pushes, got %d", len(pushes))
+	}
+	if v, ok := pushes[0]["deviceRiskRequestId"]; !ok || v != "" {
+		t.Fatalf("DeviceRiskRequired sends an absent identification as '', got %v", pushes[0])
+	}
+	if _, ok := pushes[1]["deviceRiskRequestId"]; ok {
+		t.Fatalf("a DeviceRisk func that returns '' forwards nothing, got %v", pushes[1])
+	}
+	if pushes[2]["deviceRiskRequestId"] != "own-1" {
+		t.Fatalf("your own source wins, got %v", pushes[2])
+	}
+	if pushes[3]["deviceRiskRequestId"] != strings.Repeat("a", 64) {
+		t.Fatalf("cut to 64, got %v", pushes[3]["deviceRiskRequestId"])
+	}
+	if v, ok := pushes[4]["deviceRiskRequestId"]; !ok || v != "" {
+		t.Fatalf("an empty header is sent as it came, got %v", pushes[4])
+	}
+}
+
+func TestRelay_TheSilentCheckCarriesTheIdentificationAndThePushNamesTheCheck(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	h := mountRelay(api.client(t), RelayOptions{LoginUser: func(*http.Request) string { return "jane@acme.com" }, SilentSignIn: true})
+	rec, _ := relayCall(t, h, "POST", "/login", map[string]interface{}{"touchque_request_id": "body-1"}, withHeader(GuardBrowserHeader, "proof-1"))
+	if rec.Code != 202 {
+		t.Fatalf("expected the push: %d %s", rec.Code, rec.Body.String())
+	}
+	if check := api.lastCheck(); check["deviceRiskRequestId"] != "body-1" {
+		t.Fatalf("the silent check must carry the identification, got %v", check)
+	}
+	push := pushBodies(api)[0]
+	parent, _ := push["parentCorrelationId"].(string)
+	if push["deviceRiskRequestId"] != "body-1" || parent == "" {
+		t.Fatalf("the push must carry the identification and name the check, got %v", push)
+	}
+	if kept := api.lastRequest()["parentCorrelationId"]; kept != parent {
+		t.Fatalf("the fake keeps only a check it answered for this user, got %v want %v", kept, parent)
+	}
+}
+
+func TestRelay_PasskeySignInForwardsTheIdentificationAddressAndBrowser(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]interface{}
+	c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "externalUsername": "user@example.com", "requestId": "req_2"})
+	})
+	defer closeFn()
+	h := mountRelay(c, RelayOptions{})
+	rec, _ := relayCall(t, h, "POST", "/passkey/authenticate/verify",
+		map[string]interface{}{"attemptId": "att_1", "response": map[string]interface{}{"id": "x"}, "touchque_request_id": "body-1"},
+		withHeader("User-Agent", "Mozilla/5.0"), withHeader(GuardDeviceHeader, "hdr-1"), fromAddr("203.0.113.7:5555"))
+	if rec.Code != 200 {
+		t.Fatalf("expected success, got %d %s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got["deviceRiskRequestId"] != "body-1" || got["clientIp"] != "203.0.113.7" || got["userAgent"] != "Mozilla/5.0" || got["attemptId"] != "att_1" {
+		t.Fatalf("unexpected passkey sign-in body: %v", got)
+	}
+}
+
+func TestRelay_TheOfflineRoutesForwardNoIdentification(t *testing.T) {
+	api := startFakeAPI(t)
+	api.link("jane@acme.com")
+	h := mountRelay(api.client(t), RelayOptions{LoginUser: func(*http.Request) string { return "jane@acme.com" }})
+	relayCall(t, h, "POST", "/offline/challenge", map[string]interface{}{"touchque_request_id": "body-1"}, withHeader(GuardDeviceHeader, "hdr-1"))
+	if _, ok := api.lastBody("/offline/challenge")["deviceRiskRequestId"]; ok {
+		t.Fatalf("the offline QR needs none: Touchque links the push's, got %v", api.lastBody("/offline/challenge"))
+	}
+}

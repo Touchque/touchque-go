@@ -26,6 +26,29 @@ type ResetSecretResponse struct {
 	RecoveryCodes    []string `json:"recoveryCodes"`
 }
 
+// Risk levels: how risky Touchque's risk engine found a request, in one word
+// instead of a score (the RiskLevel of LoginRequestResponse,
+// LoginStatusResponse, WebAuthnPrimaryVerifyResponse, the offline answers and
+// Recovery, and riskLevel in the login-result webhooks). Empty from older
+// servers. New values may be added in minor versions. RiskScore, where an
+// answer still has it, is a capped sum of flag weights, not a probability:
+// compare RiskLevel instead.
+const (
+	// RiskLevelLow: allowed without number matching.
+	RiskLevelLow = "low"
+	// RiskLevelMedium: number matching for a signal that is not a blind spot.
+	RiskLevelMedium = "medium"
+	// RiskLevelHigh: a hard signal.
+	RiskLevelHigh = "high"
+	// RiskLevelCritical: the risk engine refused it (BLOCK).
+	RiskLevelCritical = "critical"
+	// RiskLevelUnknown: the only friction is a blind spot (no usable address,
+	// counters unavailable).
+	RiskLevelUnknown = "unknown"
+	// RiskLevelUnavailable: the risk engine gave no verdict.
+	RiskLevelUnavailable = "unavailable"
+)
+
 // LoginRequestResponse represents the response from initiating a login request
 type LoginRequestResponse struct {
 	RequestID     string `json:"requestId"`
@@ -40,6 +63,9 @@ type LoginRequestResponse struct {
 	// Reasons say why number matching or a passkey is needed (a fixed list,
 	// never a score); empty for a plain push.
 	Reasons []RiskReason `json:"reasons,omitempty"`
+	// RiskLevel is how risky Touchque's risk engine found the request (see
+	// RiskLevelLow); empty from older servers.
+	RiskLevel string `json:"riskLevel,omitempty"`
 	// RequiresPasskey is true when a phishing-resistant policy demands a
 	// passkey approval — no push was sent for this request.
 	RequiresPasskey bool `json:"requiresPasskey,omitempty"`
@@ -198,13 +224,28 @@ type WebAuthnPrimaryOptionsResponse struct {
 
 // WebAuthnPrimaryVerifyResponse is returned by WebAuthn.PrimaryVerify. On
 // Success the RequestID is a CONFIRMED LoginRequest; on !Success with
-// RequiresStepUp, start the normal Login.Request / number-match flow instead.
+// RequiresStepUp, start the normal Login.Request / number-match flow instead,
+// with CorrelationID as its ParentCorrelationID.
 type WebAuthnPrimaryVerifyResponse struct {
-	Success          bool    `json:"success"`
-	RequiresStepUp   bool    `json:"requiresStepUp,omitempty"`
-	ExternalUsername string  `json:"externalUsername"`
-	RiskScore        float64 `json:"riskScore"`
-	RequestID        string  `json:"requestId,omitempty"`
+	Success          bool   `json:"success"`
+	RequiresStepUp   bool   `json:"requiresStepUp,omitempty"`
+	ExternalUsername string `json:"externalUsername"`
+	// RiskScore is a capped sum of the risk flags' weights, not a probability:
+	// compare RiskLevel instead.
+	RiskScore float64 `json:"riskScore"`
+	// RiskLevel is how risky the risk engine found the sign-in (see
+	// RiskLevelLow); empty from older servers.
+	RiskLevel string `json:"riskLevel,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+	// CorrelationID (with RequiresStepUp): this sign-in's id. Pass it as
+	// ParentCorrelationID on the login request that steps it up, within 10
+	// minutes. Empty from older servers.
+	CorrelationID string `json:"correlationId,omitempty"`
+	// CaseCode is the "Why?" case code of this decision (K7P-2QX).
+	CaseCode string `json:"caseCode,omitempty"`
+	// Reasons say why it needs a step-up (a fixed list, never a score); empty
+	// when it does not.
+	Reasons []RiskReason `json:"reasons,omitempty"`
 }
 
 // WebAuthnCredentialSummary is one entry from WebAuthn.ListCredentials.
@@ -240,6 +281,9 @@ type LoginStatusResponse struct {
 	// ExpiresAt is the request's live expiry (ISO 8601): a Vishing Shield
 	// escalation to a passkey extends it.
 	ExpiresAt string `json:"expiresAt,omitempty"`
+	// RiskLevel is how risky Touchque's risk engine found the request (see
+	// RiskLevelLow); empty from older servers.
+	RiskLevel string `json:"riskLevel,omitempty"`
 	// Reply: a request made with Reply, once the person typed it back (the
 	// ciphertext only; OpenCodeReply opens it). nil for a CONFIRMED request
 	// approved without typing (an older app).

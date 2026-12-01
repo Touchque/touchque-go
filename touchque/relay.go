@@ -188,6 +188,20 @@ type RelayOptions struct {
 	// phone approval in that browser may be (0 = always ask). nil leaves it
 	// to Touchque, which never goes beyond its own limit (7 days).
 	SilentSignInMaxAgeSeconds *int
+
+	// DeviceRisk: the page's Device risk identification, forwarded by POST
+	// /login (the push and the silent check), POST
+	// /passkey/authenticate/verify and passkey registration. nil (default):
+	// the JSON body's touchque_request_id, then the X-Touchque-Device header
+	// (@touchque/web sends it). A func is your own source; one that returns
+	// "" forwards nothing (unless DeviceRiskRequired). The offline routes need
+	// none: Touchque links the push's. POST /login also says passkeyCapable:
+	// this handler's /passkey/login routes run the passkey step.
+	DeviceRisk func(*http.Request) string
+	// DeviceRiskRequired: your sign-in pages always carry the Device risk
+	// tag, so a request without the identification is sent as ""
+	// (device_identification_missing, measured only). Default false.
+	DeviceRiskRequired bool
 }
 
 // AuthenticatedVia says which relay route authenticated the user.
@@ -469,6 +483,13 @@ func (h *relayHandler) details(r *http.Request) []LoginDetail {
 	return h.opts.Details(r)
 }
 
+// deviceRisk is the page's Device risk identification: the JSON body's
+// touchque_request_id, then the X-Touchque-Device header, or the DeviceRisk
+// option's; and whether an empty one is sent as "".
+func (h *relayHandler) deviceRisk(r *http.Request, body relayBody) (string, bool) {
+	return deviceRiskInput(r, h.opts.DeviceRisk, h.opts.DeviceRiskRequired, body[DeviceRiskField])
+}
+
 func (h *relayHandler) authenticated(w http.ResponseWriter, r *http.Request, info AuthenticatedInfo) error {
 	if h.opts.OnAuthenticated == nil {
 		return nil
@@ -555,7 +576,10 @@ func (h *relayHandler) login(w http.ResponseWriter, r *http.Request, body relayB
 		// Pre-auth: a typed username proves nothing, so no linking QR unless
 		// LoginUser ties this route to the password step.
 		NoEnroll: h.opts.LoginUser == nil,
+		// @touchque/web runs the passkey step through this handler's /passkey/login routes.
+		PasskeyCapable: true,
 	}, r.Header.Get, h.opts.SilentSignIn, h.opts.SilentSignInMaxAgeSeconds)
+	in.DeviceRisk, in.DeviceRiskRequired = h.deviceRisk(r, body)
 	// Polling an approval already sent is not a new attempt: it has its own,
 	// larger per-IP budget and never uses the user's push budget.
 	poll := isStatusPoll(h.client, in)
@@ -717,7 +741,11 @@ func (h *relayHandler) passkeyPrimaryVerify(w http.ResponseWriter, r *http.Reque
 	if !h.allow(w, r, "passkey-verify", "") {
 		return
 	}
-	res, err := h.client.WebAuthn.PrimaryVerify(body.nonEmptyString("attemptId"), body.object("response"))
+	device, deviceRequired := h.deviceRisk(r, body)
+	res, err := h.client.WebAuthn.PrimaryVerifyWithOptions(WebAuthnPrimaryVerifyOptions{
+		AttemptID: body.nonEmptyString("attemptId"), Response: body.object("response"),
+		ClientIP: h.ipOf(r), UserAgent: r.UserAgent(), DeviceRiskRequestID: device, DeviceRiskRequired: deviceRequired,
+	})
 	if err != nil {
 		sendRelayError(w, err)
 		return
@@ -796,7 +824,7 @@ const passkeyEnrollAction = "PASSKEY_ENROLL"
 // session of your app must not be able to add one. Same two-phase contract
 // as /login: 202 with the step (and number to show) until approved, then
 // the options.
-func (h *relayHandler) passkeyRegisterOptions(w http.ResponseWriter, r *http.Request, _ relayBody) {
+func (h *relayHandler) passkeyRegisterOptions(w http.ResponseWriter, r *http.Request, body relayBody) {
 	userID := h.requireUserID(w, r)
 	if userID == "" {
 		return
@@ -819,6 +847,7 @@ func (h *relayHandler) passkeyRegisterOptions(w http.ResponseWriter, r *http.Req
 		IP: h.ipOf(r), UserAgent: r.UserAgent(),
 		Token: token, Offline: offline == "1", Code: code, CodeType: codeType,
 	}
+	in.DeviceRisk, in.DeviceRiskRequired = h.deviceRisk(r, body)
 	if isStatusPoll(h.client, in) {
 		if !h.allowN(w, r, "login-poll", "", pollsPerAttempt) {
 			return
