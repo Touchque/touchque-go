@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const sdkVersion = "6.2.0"
+const sdkVersion = "6.3.0"
 
 type httpClient struct {
 	config *Config
@@ -197,6 +197,8 @@ func (h *httpClient) doCtx(ctx context.Context, method, pathWithQuery string, bo
 
 	signature := h.signRequest(method, pathWithQuery, bodyBytes, timestamp, nonce)
 
+	requestID := outgoingRequestID(ctx, h.config)
+	req.Header.Set(RequestIDHeader, requestID)
 	req.Header.Set("x-api-key", h.config.APIKey)
 	req.Header.Set("x-signature", signature)
 	req.Header.Set("x-timestamp", timestamp)
@@ -207,13 +209,13 @@ func (h *httpClient) doCtx(ctx context.Context, method, pathWithQuery string, bo
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return 0, nil, nil, &NetworkError{Message: "Network error: " + err.Error()}
+		return 0, nil, nil, &NetworkError{Message: "Network error: " + err.Error(), RequestID: requestID}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, nil, nil, &NetworkError{Message: "Network error: could not read the response body: " + err.Error()}
+		return 0, nil, nil, &NetworkError{Message: "Network error: could not read the response body: " + err.Error(), RequestID: requestID}
 	}
 	return resp.StatusCode, respBody, resp, nil
 }
@@ -235,6 +237,7 @@ func apiErrorFrom(resp *http.Response, result map[string]interface{}) *APIError 
 	if cc, ok := result["caseCode"].(string); ok {
 		apiErr.CaseCode = cc
 	}
+	apiErr.RequestID = answeredRequestID(resp, result)
 	if f, ok := result["feature"].(string); ok {
 		apiErr.Feature = f
 	}

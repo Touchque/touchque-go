@@ -305,9 +305,12 @@ func agentErrorFrom(resp *http.Response, data map[string]interface{}) *APIError 
 }
 
 func (a *Agent) do(req *http.Request) (*http.Response, map[string]interface{}, error) {
+	if req.Header.Get(RequestIDHeader) == "" {
+		req.Header.Set(RequestIDHeader, outgoingRequestID(req.Context(), nil))
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, nil, &NetworkError{Message: "Touchque: network request failed: " + err.Error()}
+		return nil, nil, &NetworkError{Message: "Touchque: network request failed: " + err.Error(), RequestID: req.Header.Get(RequestIDHeader)}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))

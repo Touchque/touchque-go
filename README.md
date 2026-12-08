@@ -1000,6 +1000,31 @@ an `OfflineVerifyResult` with `Approved` false, the code as `Reason` and what la
 
 A feature your organization cannot use here comes back as a 403 `*APIError` with `Feature` set (`device_risk`, `ai_agents`…); match it with `errors.Is(err, touchque.ErrFeatureNotInPlan)`, `ErrFeatureReadOnly` or `ErrFeatureOff` (`ErrFeature` for any of them) — not in its plan (an owner or admin adds it in the Touchque dashboard), being turned off (reads work for 14 days, changes are refused) or switched off on this Touchque deployment.
 
+### Case codes and request ids
+
+Every `*touchque.APIError` carries two ids, 5xx errors included:
+
+- `CaseCode`: the code to show your end user, e.g. "Something went wrong. Tell support: OR-7K2P-9QXM". A 5xx answer
+  carries an error case code (`TQ-…` or `OR-…`); a refusal carries its "Why?" code (`K7P-2QX`). It may be empty.
+- `RequestID`: the call's `X-Request-Id`. Log it with your own error.
+
+Your team can search both in the Touchque dashboard (Reports → Errors). Every API request sends `X-Request-Id`:
+`tq.WithRequestID(id)` returns a client whose calls send your own id (1-64 of `A-Z a-z 0-9 . _ -`), and
+`Config.RequestID` (`func(ctx context.Context) string`) can give one for every call; otherwise the SDK sends `rq_` and
+16 random characters. A `*touchque.NetworkError` carries the `RequestID` it sent.
+
+```go
+_, err := tq.WithRequestID(r.Header.Get("X-Request-Id")).Login.Request(username, "LOGIN", "", "", "", false, false)
+var apiErr *touchque.APIError
+if errors.As(err, &apiErr) {
+	slog.Error("Touchque call failed", "requestId", apiErr.RequestID, "caseCode", apiErr.CaseCode)
+	if apiErr.CaseCode != "" {
+		http.Error(w, "Tell support: "+apiErr.CaseCode, http.StatusBadGateway)
+		return
+	}
+}
+```
+
 ## Security
 
 - Every API request is signed HMAC-SHA256 (method, path+query, timestamp, nonce, body hash).

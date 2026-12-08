@@ -7,6 +7,11 @@ Go modules are versioned via git tags (e.g. `touchque-go/v1.1.0`), not a
 manifest field — the version below corresponds to the tag this SDK should
 be released under next.
 
+## [6.3.0] — 2026-12-08
+
+### Added
+- **Request ids and case codes on every error.** Every API request sends `X-Request-Id`: your own from `Client.WithRequestID(id)` (a client copy for one incoming request) or the new `Config.RequestID` (`func(ctx context.Context) string`), when it is 1-64 of `A-Z a-z 0-9 . _ -`, else `rq_` and 16 random characters (`NewRequestID`, `IsValidRequestID`, `RequestIDHeader`). `APIError.RequestID` is the answer's `X-Request-Id` header, else a 5xx body's `requestId`, else the id sent; `NetworkError.RequestID` is the id sent. `APIError.CaseCode` now also carries a 5xx answer's error case code (`TQ-…`, `OR-…`); it stays a free string. Agent calls send and read the header too. README: "Case codes and request ids" under "Errors".
+
 ## [6.2.0] — 2026-12-08
 
 ### Added

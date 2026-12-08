@@ -40,6 +40,7 @@ type Client struct {
 
 	apiSecret string
 	logger    *slog.Logger
+	config    *Config
 }
 
 // NewClient initializes a new Touchque SDK Client with the given
@@ -90,5 +91,6 @@ func newClient(config *Config) *Client {
 		QRPairings:  newQRPairingsResource(httpWrapper),
 		SafeGuard:   newSafeGuardResource(httpWrapper),
 		apiSecret:   config.APISecret,
+		config:      config,
 	}
 }

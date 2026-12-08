@@ -1,6 +1,7 @@
 package touchque
 
 import (
+	"context"
 	"log/slog"
 	"net/url"
 	"os"
@@ -20,6 +21,12 @@ type Config struct {
 	// failed OnChallenge, a relay without LoginUser. nil (the default) logs
 	// nothing. Lines carry an error's type and text, never request data.
 	Logger *slog.Logger
+	// RequestID returns your own request id for a call, sent as X-Request-Id
+	// (1-64 of A-Z a-z 0-9 . _ -) so Touchque's error reports and your logs
+	// share one id. It gets the call's context (context.Background() for the
+	// methods without one). Client.WithRequestID sets it for one request. When
+	// it is nil or gives no valid id, the SDK sends "rq_" and 16 random characters.
+	RequestID func(ctx context.Context) string
 }
 
 // DefaultConfig creates a new Config with standard defaults.
