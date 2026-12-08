@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const sdkVersion = "6.1.0"
+const sdkVersion = "6.2.0"
 
 type httpClient struct {
 	config *Config

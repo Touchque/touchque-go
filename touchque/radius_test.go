@@ -58,6 +58,7 @@ func TestRadiusClientFlow(t *testing.T) {
 			return 200, map[string]interface{}{"app": map[string]interface{}{
 				"id": "a1", "name": "Office VPN", "status": "active", "vendor": "fortigate", "primaryAuth": "directory",
 				"challenge": "number", "allowedNas": []string{"10.0.0.1"}, "organization": "Acme",
+				"passwordless": map[string]interface{}{"rotateDays": 30},
 			}}
 		case "/sso/radius/v1/auth":
 			if body["username"] != "jdoe" || body["primaryVerified"] != true {
@@ -86,7 +87,7 @@ func TestRadiusClientFlow(t *testing.T) {
 	}
 	ctx := context.Background()
 	app, err := c.Config(ctx, RadiusProxyInfo{Version: "0.1.0", Clients: 2})
-	if err != nil || app.Name != "Office VPN" || app.Challenge != "number" || len(app.AllowedNAS) != 1 {
+	if err != nil || app.Name != "Office VPN" || app.Challenge != "number" || len(app.AllowedNAS) != 1 || app.Passwordless == nil || app.Passwordless.RotateDays != 30 {
 		t.Fatalf("config: %+v %v", app, err)
 	}
 	d, err := c.Authenticate(ctx, RadiusAuthRequest{Username: "jdoe", PrimaryVerified: true, NAS: RadiusNAS{IP: "10.0.0.1"}})

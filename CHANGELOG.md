@@ -7,6 +7,11 @@ Go modules are versioned via git tags (e.g. `touchque-go/v1.1.0`), not a
 manifest field — the version below corresponds to the tag this SDK should
 be released under next.
 
+## [6.2.0] — 2026-12-08
+
+### Added
+- `RadiusApp.Passwordless` (`*RadiusPasswordless`, `RotateDays`): a Windows sign-in app's passwordless sign-in for local accounts (nil: off). The Touchque Connector passes it to the computer's Credential Provider, which keeps a random Windows password per account that nobody knows, uses it only after an approval and changes it every `RotateDays` days.
+
 ## [6.1.0] — 2026-12-01
 
 ### Added

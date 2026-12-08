@@ -90,6 +90,16 @@ type RadiusApp struct {
 	// After an approved sign-in on a computer's own screen, the connector asks
 	// for the next Size offline sign-ins there, valid Days (OfflinePack).
 	OfflinePacks *RadiusOfflinePacks `json:"offlinePacks,omitempty"`
+	// Passwordless: a Windows sign-in app's passwordless sign-in for local
+	// accounts (nil: off). The computer's Credential Provider keeps a random
+	// Windows password per account that nobody knows and uses it only after
+	// an approval; it changes it every RotateDays days.
+	Passwordless *RadiusPasswordless `json:"passwordless,omitempty"`
+}
+
+// RadiusPasswordless is a Windows sign-in app's passwordless setting.
+type RadiusPasswordless struct {
+	RotateDays int `json:"rotateDays"`
 }
 
 // RadiusOfflinePacks is how many offline sign-ins a computer keeps and for how long.
